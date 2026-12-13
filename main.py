@@ -594,4 +594,4 @@ def webhook():
 bot.remove_webhook()
 bot.set_webhook(url=BASE_URL + "/webhook")
 logging.info("Qoriion Shop webhook configured: %s/webhook", BASE_URL)
-    
+
