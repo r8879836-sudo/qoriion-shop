@@ -1,8 +1,14 @@
-
 import os
 import telebot
+from flask import Flask
 
-bot = telebot.TeleBot(os.getenv("BOT_TOKEN"))
+TOKEN = os.getenv("BOT_TOKEN")
+bot = telebot.TeleBot(TOKEN)
+app = Flask(__name__)
+
+@app.route("/")
+def home():
+    return "Qoriion Shop is running!"
 
 @bot.message_handler(commands=["start"])
 def start(message):
@@ -13,24 +19,21 @@ def start(message):
 
     bot.send_message(
         message.chat.id,
-        "Добро пожаловать в Qoriion Shop!\n\nВыбери нужный раздел 👇",
+        "Добро пожаловать в Qoriion Shop! 👋\n\nВыбери раздел:",
         reply_markup=markup
     )
 
 @bot.message_handler(func=lambda message: True)
 def menu(message):
-    if message.text == "⭐ Купить Stars":
-        bot.send_message(message.chat.id, "⭐ Каталог Stars скоро появится!")
-    elif message.text == "💎 Купить Premium":
-        bot.send_message(message.chat.id, "💎 Каталог Premium скоро появится!")
-    elif message.text == "👤 Профиль":
-        bot.send_message(message.chat.id, "👤 Твой профиль Qoriion Shop")
-    elif message.text == "📦 Мои покупки":
-        bot.send_message(message.chat.id, "📦 У тебя пока нет покупок.")
-    elif message.text == "⭐ Отзывы":
-        bot.send_message(message.chat.id, "⭐ Наши отзывы: @qoriion")
-    elif message.text == "🆘 Поддержка":
-        bot.send_message(message.chat.id, "🆘 Напиши администратору: @qoriion")
+    answers = {
+        "⭐ Купить Stars": "⭐ Каталог Stars скоро появится!",
+        "💎 Купить Premium": "💎 Каталог Premium скоро появится!",
+        "👤 Профиль": "👤 Твой профиль",
+        "📦 Мои покупки": "📦 Покупок пока нет.",
+        "⭐ Отзывы": "⭐ Отзывы: @qoriion",
+        "🆘 Поддержка": "🆘 Поддержка: @qoriion"
+    }
+    bot.send_message(message.chat.id, answers.get(message.text, "Выбери раздел."))
 
-
+bot.remove_webhook()
 bot.infinity_polling()
