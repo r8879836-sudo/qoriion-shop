@@ -1,14 +1,38 @@
+
 import os
 import telebot
-from flask import Flask
+from flask import Flask, request
 
-TOKEN = os.getenv("BOT_TOKEN")
+TOKEN = os.getenv("BOT_TOKEN", "").strip()
+
+if not TOKEN:
+    raise RuntimeError("BOT_TOKEN is missing in Render")
+
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
+
+WEBHOOK_URL = os.getenv("RENDER_EXTERNAL_URL")
+
+if not WEBHOOK_URL:
+    raise RuntimeError("RENDER_EXTERNAL_URL is missing")
+
+bot.remove_webhook()
+bot.set_webhook(url=f"{WEBHOOK_URL}/webhook")
+
 
 @app.route("/")
 def home():
     return "Qoriion Shop is running!"
+
+
+@app.route("/webhook", methods=["POST"])
+def webhook():
+    update = telebot.types.Update.de_json(
+        request.get_data().decode("utf-8")
+    )
+    bot.process_new_updates([update])
+    return "OK", 200
+
 
 @bot.message_handler(commands=["start"])
 def start(message):
@@ -23,6 +47,7 @@ def start(message):
         reply_markup=markup
     )
 
+
 @bot.message_handler(func=lambda message: True)
 def menu(message):
     answers = {
@@ -33,7 +58,9 @@ def menu(message):
         "⭐ Отзывы": "⭐ Отзывы: @qoriion",
         "🆘 Поддержка": "🆘 Поддержка: @qoriion"
     }
-    bot.send_message(message.chat.id, answers.get(message.text, "Выбери раздел."))
 
-bot.remove_webhook()
-bot.infinity_polling()
+    bot.send_message(
+        message.chat.id,
+        answers.get(message.text, "Выбери раздел.")
+    )
+    
