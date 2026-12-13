@@ -1,23 +1,20 @@
 
+
 import os
 import telebot
 from flask import Flask, request
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
+WEBHOOK_URL = os.getenv("RENDER_EXTERNAL_URL", "").strip()
 
 if not TOKEN:
-    raise RuntimeError("BOT_TOKEN is missing in Render")
-
-bot = telebot.TeleBot(TOKEN)
-app = Flask(__name__)
-
-WEBHOOK_URL = os.getenv("RENDER_EXTERNAL_URL")
+    raise RuntimeError("BOT_TOKEN is missing")
 
 if not WEBHOOK_URL:
     raise RuntimeError("RENDER_EXTERNAL_URL is missing")
 
-bot.remove_webhook()
-bot.set_webhook(url=f"{WEBHOOK_URL}/webhook")
+bot = telebot.TeleBot(TOKEN)
+app = Flask(__name__)
 
 
 @app.route("/")
@@ -27,11 +24,15 @@ def home():
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
-    update = telebot.types.Update.de_json(
-        request.get_data().decode("utf-8")
-    )
-    bot.process_new_updates([update])
-    return "OK", 200
+    try:
+        update = telebot.types.Update.de_json(
+            request.get_data().decode("utf-8")
+        )
+        bot.process_new_updates([update])
+        return "OK", 200
+    except Exception:
+        app.logger.exception("Webhook error")
+        return "Error", 500
 
 
 @bot.message_handler(commands=["start"])
@@ -63,4 +64,6 @@ def menu(message):
         message.chat.id,
         answers.get(message.text, "Выбери раздел.")
     )
-    
+
+
+bot.set_webhook(url=f"{WEBHOOK_URL}/webhook")
