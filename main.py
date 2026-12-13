@@ -2,46 +2,55 @@
 import os
 import sqlite3
 import logging
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from datetime import datetime
+from html import escape
 
 import telebot
 from telebot import types
 from flask import Flask, request
 
-# =============== НАСТРОЙКИ ===============
+# ============== SETTINGS ==============
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "7344000420"))
-WEBHOOK_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
-MONO_CARD = os.getenv("MONO_CARD", "")
-TON_WALLET = os.getenv("TON_WALLET", "")
+BASE_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+
+MONO_CARD = os.getenv("MONO_CARD", "Уточнить у администратора")
+TON_WALLET = os.getenv("TON_WALLET", "Уточнить у администратора")
+
 TON_BUY_RATE = Decimal(os.getenv("TON_BUY_RATE", "38"))
 TON_SELL_RATE = Decimal(os.getenv("TON_SELL_RATE", "38"))
 
 CHANNEL = "@Qoriion_Shop"
 SUPPORT = "@qoriion"
+DB_NAME = "shop.db"
 
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN is missing")
-if not WEBHOOK_URL:
+if not BASE_URL:
     raise RuntimeError("RENDER_EXTERNAL_URL is missing")
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s"
+)
+
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
+states = {}
 
-# =============== БАЗА ДАННЫХ ===============
+# ============== DATABASE ==============
 
-def db():
-    conn = sqlite3.connect("shop.db")
+def connect():
+    conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     return conn
 
-with db() as conn:
+with connect() as conn:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS users(
-            id INTEGER PRIMARY KEY,
+            user_id INTEGER PRIMARY KEY,
             username TEXT,
             first_name TEXT,
             created TEXT
@@ -51,22 +60,21 @@ with db() as conn:
         CREATE TABLE IF NOT EXISTS orders(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER,
-            username TEXT,
             product TEXT,
             amount TEXT,
             price TEXT,
             status TEXT,
-            created TEXT,
-            details TEXT
+            details TEXT,
+            created TEXT
         )
     """)
 
 def save_user(user):
-    with db() as conn:
+    with connect() as conn:
         conn.execute("""
-            INSERT INTO users(id, username, first_name, created)
+            INSERT INTO users(user_id, username, first_name, created)
             VALUES(?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET
+            ON CONFLICT(user_id) DO UPDATE SET
             username=excluded.username,
             first_name=excluded.first_name
         """, (
@@ -75,75 +83,78 @@ def save_user(user):
             datetime.now().isoformat()
         ))
 
-def create_order(user, product, amount, price, details=""):
-    with db() as conn:
+def add_order(user_id, product, amount, price, details):
+    with connect() as conn:
         cur = conn.execute("""
             INSERT INTO orders
-            (user_id, username, product, amount, price, status, created, details)
-            VALUES(?,?,?,?,?,?,?,?)
+            (user_id, product, amount, price, status, details, created)
+            VALUES(?,?,?,?,?,?,?)
         """, (
-            user.id, user.username or "",
-            product, str(amount), str(price),
-            "На проверке", datetime.now().isoformat(), details
+            user_id, product, str(amount), str(price),
+            "На проверке", details, datetime.now().isoformat()
         ))
         return cur.lastrowid
 
-def get_orders(user_id):
-    with db() as conn:
-        return conn.execute(
-            "SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 10",
-            (user_id,)
-        ).fetchall()
+# ============== DESIGN / MENUS ==============
 
-# =============== МЕНЮ ===============
+def menu():
+    kb = types.InlineKeyboardMarkup(row_width=3)
+    buttons = [
+        ("⭐ Купить Stars", "buy_stars"),
+        ("💎 Premium", "premium"),
+        ("💰 Купить TON", "buy_ton"),
+        ("📤 Продать Stars", "sell_stars"),
+        ("📥 Продать TON", "sell_ton"),
+        ("👤 Профиль", "profile"),
+        ("📦 Мои заказы", "orders"),
+        ("⭐ Отзывы", "reviews"),
+        ("🆘 Поддержка", "support"),
+    ]
+    kb.add(*[
+        types.InlineKeyboardButton(label, callback_data=data)
+        for label, data in buttons
+    ])
+    return kb
 
-def main_menu():
-    m = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=3)
-    m.add(
-        "⭐ Купить Stars", "💎 Premium", "💰 Купить TON",
-        "📤 Продать Stars", "📥 Продать TON", "👤 Профиль",
-        "📦 Мои заказы", "⭐ Отзывы", "🆘 Поддержка"
+def back_button():
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("⬅️ Главное меню", callback_data="home"))
+    return kb
+
+def show_home(chat_id):
+    bot.send_message(
+        chat_id,
+        "🖤 <b>QORIIОN SHOP</b> 🖤\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "✨ Магазин Telegram Stars, Premium и TON.\n\n"
+        "Выбери нужный раздел:",
+        parse_mode="HTML",
+        reply_markup=menu()
     )
-    return m
 
-def cancel_menu():
-    m = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    m.add("❌ Отмена")
-    return m
-
-states = {}
+def say(chat_id, text, keyboard=None):
+    bot.send_message(
+        chat_id, text,
+        parse_mode="HTML",
+        reply_markup=keyboard or back_button()
+    )
 
 def ask(chat_id, text, state):
     states[chat_id] = state
-    bot.send_message(chat_id, text, reply_markup=cancel_menu())
+    say(chat_id, text)
 
-def start(message):
-    save_user(message.from_user)
-    bot.send_message(
-        message.chat.id,
-        "✨ <b>QORIIОN SHOP</b>\n"
-        "━━━━━━━━━━━━━━\n"
-        "Добро пожаловать в магазин!\n"
-        "Покупка и продажа цифровых товаров.\n\n"
-        "Выбери нужный раздел ниже 👇",
-        parse_mode="HTML",
-        reply_markup=main_menu()
-    )
+def money(value):
+    return f"{Decimal(str(value)):,.2f}".replace(",", " ")
+
+# ============== START ==============
 
 @bot.message_handler(commands=["start"])
-def start_handler(message):
+def start(message):
+    save_user(message.from_user)
     states.pop(message.chat.id, None)
-    start(message)
+    show_home(message.chat.id)
 
-@bot.message_handler(commands=["admin"])
-def admin_handler(message):
-    if message.from_user.id != ADMIN_ID:
-        return
-    m = types.InlineKeyboardMarkup()
-    m.add(types.InlineKeyboardButton("📋 Заказы", callback_data="admin_orders"))
-    bot.send_message(message.chat.id, "⚙️ Панель администратора", reply_markup=m)
-
-# =============== КАТАЛОГИ ===============
+# ============== CATALOGS ==============
 
 STARS = {
     50: 38,
@@ -156,357 +167,413 @@ STARS = {
 }
 
 PREMIUM = {
-    "3 месяца": 659,
-    "6 месяцев": 1100,
-    "12 месяцев": 1800
+    "3": 659,
+    "6": 1100,
+    "12": 1800
 }
 
-def catalog(chat_id, title, items, prefix):
-    m = types.InlineKeyboardMarkup(row_width=2)
-    for name, price in items:
-        m.add(types.InlineKeyboardButton(
-            f"{name} — {price} ₴",
-            callback_data=f"{prefix}:{name}"
+def stars_catalog(chat_id):
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    for amount, price in STARS.items():
+        kb.add(types.InlineKeyboardButton(
+            f"⭐ {amount} Stars — {price} ₴",
+            callback_data=f"star:{amount}"
         ))
-    bot.send_message(chat_id, title, reply_markup=m)
-
-@bot.message_handler(func=lambda m: m.text == "⭐ Купить Stars")
-def stars_menu(message):
-    catalog(
-        message.chat.id,
-        "⭐ <b>КАТАЛОГ TELEGRAM STARS</b>",
-        [(str(k) + " Stars", v) for k, v in STARS.items()],
-        "stars"
-    )
-    bot.send_message(message.chat.id, "Или введи своё количество Stars (от 50):")
-
-@bot.message_handler(func=lambda m: m.text == "💎 Premium")
-def premium_menu(message):
-    catalog(
-        message.chat.id,
-        "💎 <b>TELEGRAM PREMIUM</b>",
-        list(PREMIUM.items()),
-        "premium"
+    kb.add(types.InlineKeyboardButton(
+        "✏️ Своя сумма", callback_data="star_custom"
+    ))
+    kb.add(types.InlineKeyboardButton(
+        "⬅️ Назад", callback_data="home"
+    ))
+    say(
+        chat_id,
+        "⭐ <b>ПОКУПКА TELEGRAM STARS</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "Выбери количество Stars:",
+        kb
     )
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith("stars:"))
-def stars_callback(call):
-    name = call.data.split(":", 1)[1]
-    amount = int(name.split()[0])
-    price = STARS[amount]
-    bot.answer_callback_query(call.id)
+def premium_catalog(chat_id):
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    for months, price in PREMIUM.items():
+        kb.add(types.InlineKeyboardButton(
+            f"💎 {months} месяцев — {price} ₴",
+            callback_data=f"prem:{months}"
+        ))
+    kb.add(types.InlineKeyboardButton(
+        "⬅️ Назад", callback_data="home"
+    ))
+    say(
+        chat_id,
+        "💎 <b>TELEGRAM PREMIUM</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "Выбери срок подписки:",
+        kb
+    )
+
+# ============== ORDER FLOW ==============
+
+def start_username_order(chat_id, product, amount, price):
     ask(
-        call.message.chat.id,
-        f"⭐ Заказ: {amount} Stars\nЦена: {price} ₴\n\n"
-        "Отправь @username получателя:",
-        {"type": "username", "product": f"{amount} Telegram Stars",
-         "amount": amount, "price": price}
+        chat_id,
+        f"🛒 <b>{escape(product)}</b>\n"
+        f"💵 Цена: <b>{money(price)} ₴</b>\n\n"
+        "Отправь Telegram username получателя в формате @username.",
+        {
+            "step": "username",
+            "product": product,
+            "amount": amount,
+            "price": str(price)
+        }
     )
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith("premium:"))
-def premium_callback(call):
-    period = call.data.split(":", 1)[1]
-    price = PREMIUM[period]
-    bot.answer_callback_query(call.id)
-    ask(
-        call.message.chat.id,
-        f"💎 Premium на {period}\nЦена: {price} ₴\n\n"
-        "Отправь @username получателя:",
-        {"type": "username", "product": f"Telegram Premium {period}",
-         "amount": period.split()[0], "price": price}
+def payment_choices(chat_id, state):
+    states[chat_id] = {"step": "payment", **state}
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        types.InlineKeyboardButton("💳 Monobank", callback_data="pay:mono"),
+        types.InlineKeyboardButton("💎 TON", callback_data="pay:ton")
     )
+    kb.add(types.InlineKeyboardButton("❌ Отмена", callback_data="home"))
+    say(chat_id, "💳 <b>ВЫБЕРИ СПОСОБ ОПЛАТЫ</b>", kb)
 
-# =============== ПОКУПКА И ПРОДАЖА TON ===============
+def payout_choices(chat_id, state):
+    states[chat_id] = {"step": "payout", **state}
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        types.InlineKeyboardButton("💳 Monobank", callback_data="payout:mono"),
+        types.InlineKeyboardButton("💎 TON", callback_data="payout:ton")
+    )
+    kb.add(types.InlineKeyboardButton("❌ Отмена", callback_data="home"))
+    say(chat_id, "💸 <b>КАК ПОЛУЧИТЬ ВЫПЛАТУ?</b>", kb)
 
-@bot.message_handler(func=lambda m: m.text == "💰 Купить TON")
-def buy_ton(message):
-    ask(message.chat.id, f"💰 Курс покупки: {TON_BUY_RATE} ₴ за 1 TON.\n\nВведи количество TON:", {"type": "ton_buy"})
-
-@bot.message_handler(func=lambda m: m.text == "📥 Продать TON")
-def sell_ton(message):
-    ask(message.chat.id, f"📥 Курс продажи: {TON_SELL_RATE} ₴ за 1 TON.\n\nВведи количество TON:", {"type": "ton_sell"})
-
-@bot.message_handler(func=lambda m: m.text == "📤 Продать Stars")
-def sell_stars(message):
-    ask(message.chat.id, "⭐ Введи количество Stars, которое хочешь продать (от 50):", {"type": "stars_sell"})
-
-# =============== ОПЛАТА И ЗАКАЗЫ ===============
-
-def payment_menu(chat_id, state):
-    states[chat_id] = {"type": "payment", **state}
-    m = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    m.add("💳 Monobank", "💎 TON")
-    m.add("❌ Отмена")
-    bot.send_message(chat_id, "Выбери способ оплаты:", reply_markup=m)
-
-def payout_menu(chat_id, state):
-    states[chat_id] = {"type": "payout", **state}
-    m = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    m.add("💳 Monobank", "💎 TON")
-    m.add("❌ Отмена")
-    bot.send_message(chat_id, "Выбери способ получения выплаты:", reply_markup=m)
-
-def finish_order(message, state, details):
-    order_id = create_order(
-        message.from_user,
+def finish_order(message, state, proof):
+    order_id = add_order(
+        message.from_user.id,
         state["product"],
         state["amount"],
         state["price"],
-        details
+        state.get("recipient", "") + " | " +
+        state.get("method", "") + " | " + proof
     )
-    bot.send_message(
+
+    say(
         message.chat.id,
-        f"✅ <b>Заказ #{order_id} создан!</b>\n"
-        f"Товар: {state['product']}\n"
-        f"Количество: {state['amount']}\n"
-        f"Сумма: {state['price']} ₴\n"
+        f"✅ <b>ЗАКАЗ #{order_id} СОЗДАН</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"Товар: {escape(state['product'])}\n"
+        f"Количество: {escape(str(state['amount']))}\n"
+        f"Сумма: <b>{money(state['price'])} ₴</b>\n"
         "Статус: На проверке.\n\n"
         "Администратор проверит заказ вручную.",
-        parse_mode="HTML",
-        reply_markup=main_menu()
+        menu()
     )
+
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        types.InlineKeyboardButton("✅ Выполнен", callback_data=f"done:{order_id}"),
+        types.InlineKeyboardButton("❌ Отклонить", callback_data=f"reject:{order_id}")
+    )
+
     bot.send_message(
         ADMIN_ID,
-        f"🆕 <b>НОВЫЙ ЗАКАЗ #{order_id}</b>\n"
-        f"Пользователь: {message.from_user.id}\n"
-        f"Товар: {state['product']}\n"
-        f"Количество: {state['amount']}\n"
-        f"Сумма: {state['price']} ₴\n"
-        f"Данные: {details}",
-        parse_mode="HTML"
+        f"🆕 <b>ЗАКАЗ #{order_id}</b>\n"
+        f"ID: <code>{message.from_user.id}</code>\n"
+        f"Товар: {escape(state['product'])}\n"
+        f"Количество: {escape(str(state['amount']))}\n"
+        f"Сумма: {money(state['price'])} ₴\n"
+        f"Данные: {escape(state.get('recipient', ''))}\n"
+        f"Способ: {escape(state.get('method', ''))}\n"
+        f"Подтверждение: {escape(proof)}",
+        parse_mode="HTML",
+        reply_markup=kb
     )
     states.pop(message.chat.id, None)
 
-@bot.message_handler(func=lambda m: True, content_types=["text", "photo"])
-def all_messages(message):
-    chat_id = message.chat.id
-    user = message.from_user
-    save_user(user)
-    text = (message.text or "").strip()
+# ============== CALLBACKS ==============
 
-    if text == "❌ Отмена":
+@bot.callback_query_handler(func=lambda c: True)
+def callbacks(call):
+    uid = call.from_user.id
+    chat_id = call.message.chat.id
+    data = call.data
+
+    bot.answer_callback_query(call.id)
+
+    if data == "home":
         states.pop(chat_id, None)
-        bot.send_message(chat_id, "Действие отменено.", reply_markup=main_menu())
+        show_home(chat_id)
         return
 
-    if text == "👤 Профиль":
-        orders = get_orders(user.id)
-        count = len(orders)
-        level = "Новичок" if count == 0 else "Клиент" if count < 3 else "VIP"
-        bot.send_message(
-            chat_id,
-            f"👤 <b>ТВОЙ ПРОФИЛЬ</b>\n\n"
-            f"ID: <code>{user.id}</code>\n"
-            f"Имя: {user.first_name}\n"
-            f"Уровень: {level}\n"
-            f"Заказов: {count}",
-            parse_mode="HTML",
-            reply_markup=main_menu()
+    if data == "buy_stars":
+        stars_catalog(chat_id)
+        return
+
+    if data == "premium":
+        premium_catalog(chat_id)
+        return
+
+    if data.startswith("star:"):
+        amount = int(data.split(":")[1])
+        start_username_order(
+            chat_id, f"{amount} Telegram Stars", amount, STARS[amount]
         )
         return
 
-    if text == "📦 Мои заказы":
-        orders = get_orders(user.id)
-        if not orders:
-            bot.send_message(chat_id, "Заказов пока нет.", reply_markup=main_menu())
+    if data == "star_custom":
+        ask(chat_id, "✏️ Введи количество Stars (минимум 50):", {
+            "step": "custom_stars"
+        })
+        return
+
+    if data.startswith("prem:"):
+        months = data.split(":")[1]
+        start_username_order(
+            chat_id,
+            f"Telegram Premium на {months} месяцев",
+            months,
+            PREMIUM[months]
+        )
+        return
+
+    if data in ("buy_ton", "sell_ton", "sell_stars"):
+        if data == "buy_ton":
+            ask(chat_id, f"💰 Курс покупки: {TON_BUY_RATE} ₴ за TON.\n\nВведи количество TON:", {"step": "ton_buy"})
+        elif data == "sell_ton":
+            ask(chat_id, f"📥 Курс продажи: {TON_SELL_RATE} ₴ за TON.\n\nВведи количество TON:", {"step": "ton_sell"})
+        else:
+            ask(chat_id, "⭐ Введи количество Stars для продажи (минимум 50):", {"step": "stars_sell"})
+        return
+
+    if data == "profile":
+        with connect() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM orders WHERE user_id=?", (uid,)
+            ).fetchone()[0]
+        level = "Новичок" if count == 0 else "Клиент" if count < 3 else "VIP"
+        say(
+            chat_id,
+            "👤 <b>ТВОЙ ПРОФИЛЬ</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"ID: <code>{uid}</code>\n"
+            f"Имя: {escape(call.from_user.first_name or '')}\n"
+            f"Уровень: <b>{level}</b>\n"
+            f"Заказов: {count}"
+        )
+        return
+
+    if data == "orders":
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 10",
+                (uid,)
+            ).fetchall()
+        if not rows:
+            say(chat_id, "📦 У тебя пока нет заказов.")
+        else:
+            result = "📦 <b>МОИ ЗАКАЗЫ</b>\n━━━━━━━━━━━━━━━━━━\n"
+            for order in rows:
+                result += (
+                    f"#{order['id']} — {escape(order['product'])}\n"
+                    f"{escape(order['price'])} ₴ · {escape(order['status'])}\n\n"
+                )
+            say(chat_id, result)
+        return
+
+    if data == "reviews":
+        say(chat_id, f"⭐ Канал отзывов: {CHANNEL}")
+        return
+
+    if data == "support":
+        say(chat_id, f"🆘 Поддержка: {SUPPORT}")
+        return
+
+    if data.startswith("pay:") or data.startswith("payout:"):
+        state = states.get(chat_id)
+        if not state:
+            say(chat_id, "Сессия заказа истекла. Начни заново.")
             return
-        result = "📦 <b>ТВОИ ЗАКАЗЫ</b>\n\n"
-        for o in orders:
-            result += f"#{o['id']} — {o['product']}\n{o['price']} ₴ · {o['status']}\n\n"
-        bot.send_message(chat_id, result, parse_mode="HTML", reply_markup=main_menu())
+
+        method = data.split(":")[1]
+        state["method"] = "Monobank" if method == "mono" else "TON"
+
+        if data.startswith("pay:"):
+            if method == "mono":
+                info = f"Переведи {state['price']} ₴ на карту:\n{MONO_CARD}"
+            else:
+                info = f"Переведи сумму {state['price']} ₴ в TON на кошелёк:\n{TON_WALLET}"
+            states[chat_id] = {"step": "proof", **state}
+            say(chat_id, "💳 <b>ОПЛАТА</b>\n" + escape(info) + "\n\nПосле оплаты отправь скриншот или текст подтверждения.")
+        else:
+            states[chat_id] = {"step": "payout_proof", **state}
+            say(chat_id, "💸 Отправь дополнительные данные или подтверждение для выплаты.")
         return
 
-    if text == "⭐ Отзывы":
-        bot.send_message(chat_id, f"⭐ Наш канал отзывов: {CHANNEL}", reply_markup=main_menu())
+    if data.startswith(("done:", "reject:")):
+        if uid != ADMIN_ID:
+            bot.answer_callback_query(call.id, "Нет доступа")
+            return
+        action, order_id = data.split(":")
+        status = "Выполнен" if action == "done" else "Отклонён"
+        with connect() as conn:
+            order = conn.execute(
+                "SELECT * FROM orders WHERE id=?", (order_id,)
+            ).fetchone()
+            if not order:
+                return
+            conn.execute(
+                "UPDATE orders SET status=? WHERE id=?", (status, order_id)
+            )
+        bot.send_message(order["user_id"], f"Заказ #{order_id}: {status}.")
+        if status == "Выполнен":
+            try:
+                bot.send_message(
+                    CHANNEL,
+                    f"✅ Заказ #{order_id} выполнен!\n"
+                    "Спасибо, что выбрали @QoriionShopBot, приходите ещё!"
+                )
+            except Exception:
+                logging.exception("Channel post failed")
+        bot.edit_message_text(
+            f"Заказ #{order_id}: {status}",
+            chat_id, call.message.message_id
+        )
         return
 
-    if text == "🆘 Поддержка":
-        bot.send_message(chat_id, f"🆘 Поддержка: {SUPPORT}", reply_markup=main_menu())
-        return
+# ============== ADMIN ==============
 
+@bot.message_handler(commands=["admin"])
+def admin(message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("📋 Заказы на проверке", callback_data="admin_list"))
+    say(message.chat.id, "⚙️ <b>АДМИН-ПАНЕЛЬ</b>", kb)
+
+@bot.callback_query_handler(func=lambda c: c.data == "admin_list")
+def admin_list(call):
+    if call.from_user.id != ADMIN_ID:
+        bot.answer_callback_query(call.id, "Нет доступа")
+        return
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM orders WHERE status='На проверке' ORDER BY id DESC LIMIT 20"
+        ).fetchall()
+    if not rows:
+        say(call.message.chat.id, "Новых заказов нет.")
+        return
+    for order in rows:
+        kb = types.InlineKeyboardMarkup(row_width=2)
+        kb.add(
+            types.InlineKeyboardButton("✅ Выполнен", callback_data=f"done:{order['id']}"),
+            types.InlineKeyboardButton("❌ Отклонить", callback_data=f"reject:{order['id']}")
+        )
+        bot.send_message(
+            call.message.chat.id,
+            f"Заказ #{order['id']}\n"
+            f"Пользователь: {order['user_id']}\n"
+            f"{escape(order['product'])}\n"
+            f"{escape(order['amount'])} / {escape(order['price'])} ₴",
+            reply_markup=kb
+        )
+
+# ============== TEXT INPUT ==============
+
+@bot.message_handler(content_types=["text", "photo"])
+def messages(message):
+    chat_id = message.chat.id
+    save_user(message.from_user)
     state = states.get(chat_id)
     if not state:
-        if text.isdigit() and int(text) >= 50:
-            amount = int(text)
-            price = round(amount * 0.77)
-            ask(chat_id, f"⭐ {amount} Stars — {price} ₴\n\nОтправь @username получателя:", {
-                "type": "username", "product": f"{amount} Telegram Stars",
-                "amount": amount, "price": price
-            })
-            return
-        bot.send_message(chat_id, "Выбери раздел в меню 👇", reply_markup=main_menu())
         return
 
-    kind = state["type"]
+    step = state["step"]
+    text = (message.text or "").strip()
 
-    if kind == "username":
+    if text.lower() in ("/cancel", "отмена"):
+        states.pop(chat_id, None)
+        show_home(chat_id)
+        return
+
+    if step == "custom_stars":
+        try:
+            amount = int(text)
+            if amount < 50 or amount > 100000:
+                raise ValueError()
+        except ValueError:
+            say(chat_id, "Введи целое число от 50 до 100000.")
+            return
+        price = round(amount * 0.77)
+        start_username_order(chat_id, f"{amount} Telegram Stars", amount, price)
+        return
+
+    if step == "username":
         if not text.startswith("@") or len(text) < 5:
-            bot.send_message(chat_id, "Введи username в формате @username:")
+            say(chat_id, "Нужен username в формате @username.")
             return
         state["recipient"] = text
-        if "Telegram Stars" in state["product"] or "Premium" in state["product"]:
-            payment_menu(chat_id, state)
-        else:
-            payout_menu(chat_id, state)
+        payment_choices(chat_id, state)
         return
 
-    if kind in ("ton_buy", "ton_sell", "stars_sell"):
+    if step in ("ton_buy", "ton_sell", "stars_sell"):
         try:
             amount = Decimal(text.replace(",", "."))
             if amount <= 0:
-                raise ValueError()
+                raise InvalidOperation()
         except (InvalidOperation, ValueError):
-            bot.send_message(chat_id, "Введи корректное число:")
+            say(chat_id, "Введи корректное положительное число.")
             return
 
-        if kind == "stars_sell" and amount < 50:
-            bot.send_message(chat_id, "Минимум 50 Stars.")
+        if step == "stars_sell" and (amount < 50 or amount != amount.to_integral_value()):
+            say(chat_id, "Минимум 50 целых Stars.")
             return
 
-        if kind == "ton_buy":
-            price = amount * TON_BUY_RATE
+        if step == "ton_buy":
             product = "Покупка TON"
-            direction = "username"
-        elif kind == "ton_sell":
-            price = amount * TON_SELL_RATE
+            price = amount * TON_BUY_RATE
+            prompt = "Отправь свой TON-кошелёк для получения:"
+        elif step == "ton_sell":
             product = "Продажа TON"
-            direction = "wallet"
+            price = amount * TON_SELL_RATE
+            prompt = "Отправь свой TON-кошелёк:"
         else:
-            price = amount * Decimal("0.70")
             product = "Продажа Telegram Stars"
-            direction = "username"
+            price = amount * Decimal("0.70")
+            prompt = "Отправь свой Telegram username:"
 
         new_state = {
             "product": product,
             "amount": str(amount),
             "price": str(round(price, 2))
         }
-
-        if kind == "ton_buy":
-            ask(chat_id, f"💰 К оплате: {round(price, 2)} ₴\n\nОтправь свой TON-кошелёк для получения:", {
-                "type": "recipient", **new_state
-            })
-        elif kind == "ton_sell":
-            ask(chat_id, f"💰 К выплате: {round(price, 2)} ₴\n\nОтправь свой TON-кошелёк:", {
-                "type": "payout_details", **new_state
-            })
-        else:
-            ask(chat_id, f"⭐ К выплате: {round(price, 2)} ₴\n\nОтправь свой @username:", {
-                "type": "payout_details", **new_state
-            })
+        ask(chat_id, f"Сумма: <b>{money(price)} ₴</b>\n\n{prompt}", {
+            "step": "recipient", **new_state
+        })
         return
 
-    if kind == "recipient":
+    if step == "recipient":
         state["recipient"] = text
-        payment_menu(chat_id, state)
-        return
-
-    if kind == "payout_details":
-        state["recipient"] = text
-        payout_menu(chat_id, state)
-        return
-
-    if kind in ("payment", "payout"):
-        if text not in ("💳 Monobank", "💎 TON"):
-            bot.send_message(chat_id, "Выбери способ кнопкой.")
-            return
-        state["method"] = text
-        if kind == "payment":
-            if text == "💳 Monobank":
-                info = f"Переведи {state['price']} ₴ на карту:\n{MONO_CARD}"
-            else:
-                info = f"Переведи {state['price']} ₴ по текущему курсу в TON на кошелёк:\n{TON_WALLET}"
-            states[chat_id] = {"type": "proof", **state}
-            bot.send_message(chat_id, info + "\n\nПосле оплаты отправь скриншот или текст с подтверждением.", reply_markup=cancel_menu())
+        if state["product"] == "Покупка TON":
+            payment_choices(chat_id, state)
         else:
-            states[chat_id] = {"type": "payout_proof", **state}
-            bot.send_message(chat_id, "Отправь подтверждение или дополнительные данные заказа.", reply_markup=cancel_menu())
+            payout_choices(chat_id, state)
         return
 
-    if kind in ("proof", "payout_proof"):
-        details = state.get("recipient", "") + " | " + state.get("method", "") + " | "
-        if message.photo:
-            details += "Пользователь отправил фото"
-        else:
-            details += text
-        finish_order(message, state, details)
-        if message.photo:
-            bot.forward_message(ADMIN_ID, chat_id, message.message_id)
+    if step == "proof":
+        proof = "Фото подтверждения" if message.photo else text
+        finish_order(message, state, proof)
         return
 
-# =============== АДМИН ===============
-
-@bot.callback_query_handler(func=lambda c: c.data == "admin_orders")
-def admin_orders(call):
-    if call.from_user.id != ADMIN_ID:
-        bot.answer_callback_query(call.id, "Нет доступа")
-        return
-    with db() as conn:
-        orders = conn.execute(
-            "SELECT * FROM orders WHERE status='На проверке' ORDER BY id DESC LIMIT 15"
-        ).fetchall()
-
-    if not orders:
-        bot.answer_callback_query(call.id)
-        bot.send_message(call.message.chat.id, "Новых заказов нет.")
+    if step == "payout_proof":
+        proof = "Данные выплаты: " + ("Фото" if message.photo else text)
+        finish_order(message, state, proof)
         return
 
-    for o in orders:
-        m = types.InlineKeyboardMarkup()
-        m.add(
-            types.InlineKeyboardButton("✅ Выполнен", callback_data=f"done:{o['id']}"),
-            types.InlineKeyboardButton("❌ Отклонить", callback_data=f"reject:{o['id']}")
-        )
-        bot.send_message(
-            call.message.chat.id,
-            f"Заказ #{o['id']}\n"
-            f"Пользователь: {o['user_id']}\n"
-            f"{o['product']}\n"
-            f"Количество: {o['amount']}\n"
-            f"Сумма: {o['price']} ₴\n"
-            f"Данные: {o['details']}",
-            reply_markup=m
-        )
-    bot.answer_callback_query(call.id)
-
-@bot.callback_query_handler(func=lambda c: c.data.startswith(("done:", "reject:")))
-def change_order(call):
-    if call.from_user.id != ADMIN_ID:
-        bot.answer_callback_query(call.id, "Нет доступа")
-        return
-    action, order_id = call.data.split(":")
-    status = "Выполнен" if action == "done" else "Отклонён"
-    with db() as conn:
-        order = conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
-        if not order:
-            bot.answer_callback_query(call.id, "Заказ не найден")
-            return
-        conn.execute("UPDATE orders SET status=? WHERE id=?", (status, order_id))
-
-    try:
-        bot.send_message(order["user_id"], f"Заказ #{order_id}: {status}.")
-        if status == "Выполнен":
-            bot.send_message(
-                CHANNEL,
-                f"✅ Заказ #{order_id} успешно выполнен!\n"
-                f"Товар: {order['product']}\n"
-                "Спасибо, что выбрали @QoriionShopBot, приходите ещё!"
-            )
-    except Exception:
-        logging.exception("Could not notify user/channel")
-
-    bot.answer_callback_query(call.id, status)
-    bot.edit_message_text(
-        f"Заказ #{order_id}: {status}",
-        call.message.chat.id,
-        call.message.message_id
-    )
-
-# =============== WEBHOOK ===============
+# ============== WEB SERVER ==============
 
 @app.route("/")
-def home():
-    return "Qoriion Shop is running!"
+def index():
+    return "Qoriion Shop is running", 200
 
 @app.route("/health")
 def health():
@@ -515,15 +582,16 @@ def health():
 @app.route("/webhook", methods=["POST"])
 def webhook():
     try:
-        update = telebot.types.Update.de_json(
-            request.get_data().decode("utf-8")
-        )
+        update = telebot.types.Update.de_json(request.get_data().decode("utf-8"))
         bot.process_new_updates([update])
         return "OK", 200
     except Exception:
-        logging.exception("Webhook error")
+        logging.exception("Webhook processing failed")
         return "ERROR", 500
 
+# ============== START WEBHOOK ==============
+
 bot.remove_webhook()
-bot.set_webhook(url=f"{WEBHOOK_URL}/webhook")
-            
+bot.set_webhook(url=BASE_URL + "/webhook")
+logging.info("Qoriion Shop webhook configured: %s/webhook", BASE_URL)
+    
